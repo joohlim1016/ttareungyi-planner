@@ -3,7 +3,7 @@
 ## 범위
 - SPEC.md에 없는 기능은 만들지 않는다. 요청한 단계까지만 만든다.
 - LangChain 같은 에이전트 라이브러리는 쓰지 않는다. 에이전트 반복(생각 → 행동 → 관찰), 도구 선택, 권한 판단은 `agent.py`에 파이썬으로 직접 만든다.
-- LLM 호출은 Gemini API 공식 파이썬 라이브러리(`google-genai`)만 쓴다. 모델 이름은 Streamlit Secrets의 `GEMINI_MODEL` 하나로 둔다(기본값 `gemini-flash-latest`).
+- LLM 호출은 Gemini API 공식 파이썬 라이브러리(`google-genai`)만 쓴다. 모델 이름은 Streamlit Secrets의 `GEMINI_MODEL` 하나로 둔다(기본값 `gemini-2.5-flash`).
 
 ## 계산과 근거
 - 숫자 계산(평균, 백분위, 초과요금, 거리)은 LLM이 아니라 Pandas·NumPy 코드로 한다.

@@ -20,7 +20,7 @@ STATUS_ICON = {"ok": "✅", "error": "⚠️", "blocked": "⛔", "invalid": "❓
 
 def get_llm():
     key = st.secrets.get("GEMINI_API_KEY", "")
-    model = st.secrets.get("GEMINI_MODEL", "gemini-flash-latest")
+    model = st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash")
     if not key:
         st.error("GEMINI_API_KEY가 설정되지 않았습니다. Streamlit의 Secrets에 키를 넣어 주세요.")
         st.stop()
@@ -81,7 +81,8 @@ if st.button("에이전트 실행", type="primary"):
             st.write(f"{icon} **{step.no}단계 · {label}** — {step.thought}")
 
         result = run_agent(goal, llm, on_step=show)
-        status.update(label=f"완료: {len(result.steps)}단계 사용 / 한도 {MAX_STEPS}, 차단 {result.blocked}건",
+        used_model = getattr(llm, "state", {}).get("model", "")
+        status.update(label=f"완료: {len(result.steps)}단계 사용 / 한도 {MAX_STEPS}, 차단 {result.blocked}건 · 모델 {used_model}",
                       state="complete" if not result.hit_limit else "error", expanded=False)
 
     st.subheader("답변")
