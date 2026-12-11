@@ -219,28 +219,40 @@ def run_agent(goal: str, llm: Callable[[str, list[dict]], str], max_steps: int =
 
 
 # ---------------------------------------------------------------- Gemini 연결
-def _pick_flash_model(client) -> str | None:
-    """계정에서 쓸 수 있는 모델 목록 중 generateContent를 지원하는 최신 flash 모델을 고른다."""
+def _flash_models(client) -> list[str]:
+    """계정에서 쓸 수 있는 모델 중 generateContent를 지원하는 flash 모델을 최신순으로 돌려준다."""
     names = []
     for m in client.models.list():
         name = (m.name or "").removeprefix("models/")
         actions = getattr(m, "supported_actions", None) or []
         if "flash" not in name or (actions and "generateContent" not in actions):
             continue
-        if any(bad in name for bad in ("lite", "image", "tts", "live", "audio", "exp", "preview", "thinking")):
+        if any(bad in name for bad in ("image", "tts", "live", "audio", "exp", "preview", "thinking")):
             continue
         names.append(name)
-    return sorted(names, reverse=True)[0] if names else None
+    # lite가 아닌 모델을 먼저, 그 안에서는 이름 역순(대체로 최신 버전이 앞)
+    return sorted(names, key=lambda n: ("lite" in n, [-ord(c) for c in n]))
 
 
-def make_gemini_llm(api_key: str, model: str):
+def _pick_flash_model(client, exclude: tuple = ()) -> str | None:
+    for name in _flash_models(client):
+        if name not in exclude:
+            return name
+    return None
+
+
+RETRY_WAITS = (2, 5)  # 서버 혼잡(503)·한도(429) 때 다시 시도하기 전 기다리는 초
+
+
+def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
     """Gemini API 공식 파이썬 라이브러리(google-genai)로 llm 함수를 만든다.
-    모델 이름이 없다는 404가 나면, 계정에서 쓸 수 있는 flash 모델로 한 번 바꿔 다시 호출한다."""
+    - 404(모델 이름 없음): 계정에서 쓸 수 있는 flash 모델로 바꿔 다시 호출
+    - 503(서버 혼잡)·429(한도): 잠깐 기다렸다 재시도, 그래도 안 되면 다른 flash 모델로 한 번 전환"""
     from google import genai
     from google.genai import errors, types
 
     client = genai.Client(api_key=api_key)
-    state = {"model": model, "switched": False}
+    state = {"model": model, "tried": [model]}
 
     def _call(contents, system):
         return client.models.generate_content(
@@ -253,19 +265,35 @@ def make_gemini_llm(api_key: str, model: str):
             ),
         )
 
+    def _switch() -> bool:
+        try:
+            other = _pick_flash_model(client, exclude=tuple(state["tried"]))
+        except Exception:
+            return False
+        if not other or len(state["tried"]) >= 3:
+            return False
+        state["model"] = other
+        state["tried"].append(other)
+        return True
+
     def llm(system: str, messages: list[dict]) -> str:
         contents = [types.Content(role=m["role"], parts=[types.Part(text=m["text"])]) for m in messages]
-        try:
-            resp = _call(contents, system)
-        except errors.ClientError as e:
-            if getattr(e, "code", None) != 404 or state["switched"]:
+        waits = list(RETRY_WAITS)
+        while True:
+            try:
+                return _call(contents, system).text or ""
+            except errors.APIError as e:
+                code = getattr(e, "code", None)
+                if code == 404 and _switch():
+                    continue
+                if code in (429, 500, 503):
+                    if waits:
+                        sleep(waits.pop(0))
+                        continue
+                    if _switch():
+                        waits = list(RETRY_WAITS)
+                        continue
                 raise
-            fallback = _pick_flash_model(client)
-            if not fallback:
-                raise
-            state["model"], state["switched"] = fallback, True
-            resp = _call(contents, system)
-        return resp.text or ""
 
     llm.state = state  # 화면에 실제로 쓴 모델 이름을 보여 주기 위함
     return llm
