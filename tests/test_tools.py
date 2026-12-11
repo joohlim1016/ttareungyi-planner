@@ -94,3 +94,20 @@ def test_trip_estimate_insufficient_data():
 ])
 def test_trip_estimate_rejects_bad_input(args):
     assert "error" in trip_estimate(*args)
+
+
+def test_relative_risk_matches_rank():
+    """상대 위험 등급: 생활권 순위 상위 25% 바닥, 하위 25% 만차."""
+    from tools.analysis import _core_cum_ratio
+    table = _core_cum_ratio("평일")
+    col = table[22]
+    top, bottom = col.idxmax(), col.idxmin()
+    r = station_flow([top, bottom], "평일", 22)["stations"]
+    assert r[0]["at_hour"]["risk"] == "바닥 위험"
+    assert r[1]["at_hour"]["risk"] == "만차 위험"
+
+
+def test_photo_check_hansung_exit7_at_22():
+    """12/8(화) 22:03 앱 캡처에서 한성대7번출구 앞은 0대였다. 분석도 바닥 위험이어야 한다."""
+    s = station_flow(["1343"], "평일", 22)["stations"][0]
+    assert s["at_hour"]["risk"] == "바닥 위험"

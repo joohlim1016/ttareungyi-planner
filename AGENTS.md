@@ -3,7 +3,7 @@
 ## 범위
 - SPEC.md에 없는 기능은 만들지 않는다. 요청한 단계까지만 만든다.
 - LangChain 같은 에이전트 라이브러리는 쓰지 않는다. 에이전트 반복(생각 → 행동 → 관찰), 도구 선택, 권한 판단은 `agent.py`에 파이썬으로 직접 만든다.
-- LLM 호출은 Gemini API 공식 파이썬 라이브러리(`google-genai`)만 쓴다. 모델 이름은 `config.py`의 상수 하나로 둔다.
+- LLM 호출은 Gemini API 공식 파이썬 라이브러리(`google-genai`)만 쓴다. 모델 이름은 Streamlit Secrets의 `GEMINI_MODEL` 하나로 둔다(기본값 `gemini-flash-latest`).
 
 ## 계산과 근거
 - 숫자 계산(평균, 백분위, 초과요금, 거리)은 LLM이 아니라 Pandas·NumPy 코드로 한다.
@@ -26,11 +26,13 @@
 ```
 app.py            Streamlit 화면
 agent.py          에이전트 반복과 하네스(권한·단계 한도·오류 처리·실행 기록)
-tools/            search_docs.py, stations.py, flow.py, trip.py, chart.py
-rag/              청크 나누기·색인
+tools/rag.py      search_docs (PDF 청크 나누기·TF-IDF 색인·검색)
+tools/analysis.py find_stations, station_flow, trip_estimate
+tools/chart.py    draw_chart
+tools/data.py     데이터 불러오기
 data/             rentals_area.csv, stations.csv
 docs/             RAG 문서 원문
-tests/            test_tools.py, test_harness.py, scenarios.md
+tests/            test_tools.py, test_rag.py, test_harness.py, scenarios.md
 scripts/          preprocess_rentals.py
 ```
 

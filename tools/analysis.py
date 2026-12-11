@@ -4,6 +4,7 @@
 (에이전트가 오류를 관찰로 받아 다음 행동을 정할 수 있게).
 """
 import math
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
@@ -94,12 +95,52 @@ def find_stations(query: str, radius_m: int = 500) -> dict:
 
 
 # ---------------------------------------------------------------- 도구 2
-def station_flow(station_ids, day_type: str = "평일", hour: int | None = None) -> dict:
-    """대여소별 시간대 평균 대여·반납·순유출(대여-반납)과, 그 시각까지 누적 순유출로 본 위험 등급.
+CUM_ORDER = list(range(5, 24)) + list(range(0, 5))  # 새벽 5시부터 누적(밤사이 재배치 가정)
 
-    위험 등급 기준(누적 순유출 ÷ 거치대 수):
-      0.5 이상 → 바닥 위험 / -0.5 이하 → 만차 위험 / 그 사이 → 보통
+
+def _station_hourly(sid: str, day_type: str):
+    """대여소 하나의 시간대별 평균 대여·반납·순유출·누적 순유출(하루 평균)."""
+    d = load_rentals()
+    n_days = count_days(day_type)
+    rents = d[(d["rent_station_id"] == sid) & (d["rent_day_type"] == day_type)]
+    returns = d[(d["return_station_id"] == sid) & (d["return_day_type"] == day_type)]
+    r_h = rents.groupby("rent_hour").size().reindex(range(24), fill_value=0) / n_days
+    t_h = returns.groupby("return_hour").size().reindex(range(24), fill_value=0) / n_days
+    net = r_h - t_h
+    cum = net.reindex(CUM_ORDER).cumsum().reindex(range(24))
+    return r_h, t_h, net, cum, len(rents) + len(returns)
+
+
+@lru_cache(maxsize=4)
+def _core_cum_ratio(day_type: str) -> pd.DataFrame:
+    """분석 범위 안 대여소 전체의 (누적 순유출 ÷ 거치대 수) 표. 행=대여소, 열=시."""
+    st = load_stations()
+    rows = {}
+    for r in st[st["is_core"]].itertuples():
+        _, _, _, cum, total = _station_hourly(r.station_id, day_type)
+        if total >= MIN_RECORDS:
+            rows[r.station_id] = (cum / max(int(r.docks), 1)).values
+    return pd.DataFrame.from_dict(rows, orient="index", columns=range(24))
+
+
+def relative_risk(sid: str, day_type: str, hour: int) -> tuple[str, float]:
+    """같은 생활권 대여소끼리 비교한 순위로 위험 등급을 정한다.
+
+    누적 순유출÷거치대 값이 생활권 대여소 중 상위 25%면 '바닥 위험',
+    하위 25%면 '만차 위험', 나머지는 '보통'. (시작 재고를 모르므로 절대 기준 대신 상대 비교)
     """
+    table = _core_cum_ratio(day_type)
+    col = table[hour]
+    pct = float((col < col[sid]).mean() + 0.5 * (col == col[sid]).mean())
+    if pct >= 0.75:
+        return "바닥 위험", pct
+    if pct <= 0.25:
+        return "만차 위험", pct
+    return "보통", pct
+
+
+def station_flow(station_ids, day_type: str = "평일", hour: int | None = None) -> dict:
+    """대여소별 시간대 평균 대여·반납·순유출(대여-반납)과, 그 시각의 상대 위험 등급."""
     ids, err = _check_ids(station_ids)
     if err:
         return {"error": err}
@@ -113,7 +154,6 @@ def station_flow(station_ids, day_type: str = "평일", hour: int | None = None)
         if not 0 <= hour <= 23:
             return {"error": "hour는 0~23 정수여야 합니다."}
 
-    d = load_rentals()
     st = load_stations().set_index("station_id")
     n_days = count_days(day_type)
     out = []
@@ -123,19 +163,11 @@ def station_flow(station_ids, day_type: str = "평일", hour: int | None = None)
             out.append({"station_id": sid, "station_name": info["station_name"],
                         "error": "이 대여소는 전체 기록이 없어 재고 흐름을 판단할 수 없습니다(분석 범위 밖)."})
             continue
-        rents = d[(d["rent_station_id"] == sid) & (d["rent_day_type"] == day_type)]
-        returns = d[(d["return_station_id"] == sid) & (d["return_day_type"] == day_type)]
-        total = len(rents) + len(returns)
+        r_h, t_h, net, cum, total = _station_hourly(sid, day_type)
         if total < MIN_RECORDS:
             out.append({"station_id": sid, "station_name": info["station_name"],
                         "error": f"{day_type} 기록이 {total}건뿐이라 판단하기 어렵습니다."})
             continue
-        r_h = rents.groupby("rent_hour").size().reindex(range(24), fill_value=0) / n_days
-        t_h = returns.groupby("return_hour").size().reindex(range(24), fill_value=0) / n_days
-        net = r_h - t_h
-        # 새벽 5시부터 누적(재배치가 보통 밤사이에 이뤄진다고 가정)
-        order = list(range(5, 24)) + list(range(0, 5))
-        cum = net.reindex(order).cumsum().reindex(range(24))
         hourly = pd.DataFrame({
             "hour": range(24),
             "avg_rent": r_h.round(2).values,
@@ -154,16 +186,21 @@ def station_flow(station_ids, day_type: str = "평일", hour: int | None = None)
         }
         if hour is not None:
             ratio = float(cum[hour]) / max(int(info["docks"]), 1)
+            risk, pct = relative_risk(sid, day_type, hour)
             item["at_hour"] = {
                 "hour": hour,
                 "avg_rent": round(float(r_h[hour]), 2),
                 "avg_return": round(float(t_h[hour]), 2),
                 "cum_net_out": round(float(cum[hour]), 2),
                 "cum_ratio_to_docks": round(ratio, 2),
-                "risk": "바닥 위험" if ratio >= 0.5 else ("만차 위험" if ratio <= -0.5 else "보통"),
+                "rank_pct_in_area": round(pct, 2),
+                "risk": risk,
             }
         out.append(item)
-    return {"stations": out, "risk_rule": "누적 순유출/거치대 ≥0.5 바닥 위험, ≤-0.5 만차 위험"}
+    return {"stations": out,
+            "risk_rule": ("생활권 대여소 "
+                          f"{len(_core_cum_ratio(day_type))}곳 중 누적 순유출÷거치대 순위: 상위 25% 바닥 위험, "
+                          "하위 25% 만차 위험. 2026년 5~6월 평균이라 오늘의 실제 재고와 다를 수 있음")}
 
 
 # ---------------------------------------------------------------- 도구 3
