@@ -204,6 +204,26 @@ def station_flow(station_ids, day_type: str = "평일", hour: int | None = None)
 
 
 # ---------------------------------------------------------------- 도구 3
+def trip_records(f: str, t: str, day_type: str | None = None, hour: int | None = None):
+    """출발→도착 구간 기록을 조건(요일 구분, 시각 ±1시간)으로 좁힌다.
+    좁힌 기록이 MIN_RECORDS건 미만이면 전체 기간 기록을 쓴다. (기록 DataFrame, 범위 설명)을 돌려준다.
+    trip_estimate와 draw_chart가 같은 기록을 쓰도록 한곳에 둔다."""
+    d = load_rentals()
+    trips = d[(d["rent_station_id"] == f) & (d["return_station_id"] == t)]
+    scope = "전체 기간"
+    narrowed = trips
+    if day_type:
+        narrowed = narrowed[narrowed["rent_day_type"] == day_type]
+    if hour is not None:
+        narrowed = narrowed[(narrowed["rent_hour"] - hour).abs() <= 1]
+    if day_type or hour is not None:
+        if len(narrowed) >= MIN_RECORDS:
+            trips, scope = narrowed, f"{day_type or ''} {'' if hour is None else f'{hour}시 전후 1시간'}".strip()
+        else:
+            scope = f"조건에 맞는 기록이 {len(narrowed)}건뿐이라 전체 기간 기록 사용"
+    return trips, scope
+
+
 def trip_estimate(from_id, to_id, base_minutes: int, unit_minutes: int, unit_fee: int,
                   day_type: str | None = None, hour: int | None = None) -> dict:
     """출발→도착 대여소 구간의 실제 이동시간 통계와 이용권 초과 확률·예상 초과요금.
@@ -234,19 +254,7 @@ def trip_estimate(from_id, to_id, base_minutes: int, unit_minutes: int, unit_fee
             return {"error": "hour는 0~23 정수여야 합니다."}
 
     f, t = ids
-    d = load_rentals()
-    trips = d[(d["rent_station_id"] == f) & (d["return_station_id"] == t)]
-    scope = "전체 기간"
-    narrowed = trips
-    if day_type:
-        narrowed = narrowed[narrowed["rent_day_type"] == day_type]
-    if hour is not None:
-        narrowed = narrowed[(narrowed["rent_hour"] - hour).abs() <= 1]
-    if day_type or hour is not None:
-        if len(narrowed) >= MIN_RECORDS:
-            trips, scope = narrowed, f"{day_type or ''} {'' if hour is None else f'{hour}시 전후 1시간'}".strip()
-        else:
-            scope = f"조건에 맞는 기록이 {len(narrowed)}건뿐이라 전체 기간 기록 사용"
+    trips, scope = trip_records(f, t, day_type, hour)
 
     st = load_stations().set_index("station_id")
     base = {"from": st.loc[f, "station_name"], "to": st.loc[t, "station_name"], "scope": scope}

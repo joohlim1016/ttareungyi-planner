@@ -5,20 +5,32 @@
 """
 import numpy as np
 
-from .analysis import _check_ids, station_flow
-from .data import MIN_RECORDS, load_rentals, load_stations
+from .analysis import DAY_TYPES, _check_ids, station_flow, trip_records
+from .data import MIN_RECORDS, load_stations
 
 KINDS = ("station_flow", "trip_minutes")
 
 
-def draw_chart(kind: str, station_ids=None, day_type: str = "평일", from_id=None, to_id=None,
-               pass_minutes: int | None = None) -> dict:
+def draw_chart(kind: str, station_ids=None, day_type: str | None = None, from_id=None, to_id=None,
+               pass_minutes: int | None = None, hour: int | None = None) -> dict:
     """kind="station_flow": 대여소별 시간대 순유출(대여-반납) 꺾은선 (station_ids, day_type 필요)
-    kind="trip_minutes": 출발→도착 구간 이동시간 분포 막대 (from_id, to_id, 선택: pass_minutes)"""
+    kind="trip_minutes": 출발→도착 구간 이동시간 분포 막대 (from_id, to_id, 선택: pass_minutes, day_type, hour)
+    trip_minutes는 trip_estimate와 같은 조건으로 기록을 골라, 답의 숫자와 차트의 건수가 맞게 한다."""
     if kind not in KINDS:
         return {"error": f"kind는 {KINDS} 중 하나여야 합니다."}
 
+    if day_type is not None and day_type not in DAY_TYPES:
+        return {"error": "day_type은 '평일', '주말' 또는 생략이어야 합니다."}
+    if hour is not None:
+        try:
+            hour = int(hour)
+        except (TypeError, ValueError):
+            return {"error": "hour는 0~23 정수여야 합니다."}
+        if not 0 <= hour <= 23:
+            return {"error": "hour는 0~23 정수여야 합니다."}
+
     if kind == "station_flow":
+        day_type = day_type or "평일"
         r = station_flow(station_ids, day_type)
         if "error" in r:
             return r
@@ -41,16 +53,16 @@ def draw_chart(kind: str, station_ids=None, day_type: str = "평일", from_id=No
     ids, err = _check_ids([from_id, to_id])
     if err:
         return {"error": err}
-    d = load_rentals()
-    m = d[(d["rent_station_id"] == ids[0]) & (d["return_station_id"] == ids[1])]["minutes"].to_numpy()
+    trips, scope = trip_records(ids[0], ids[1], day_type, hour)
+    m = trips["minutes"].to_numpy()
     if len(m) < MIN_RECORDS:
         return {"error": f"이 구간 기록이 {len(m)}건뿐이라 차트를 그리기 어렵습니다."}
     edges = np.arange(0, max(int(m.max()) + 10, 70), 5)
     counts, _ = np.histogram(m, bins=edges)
-    rows = [{"minutes": f"{int(a)}~{int(a) + 4}", "start": int(a), "count": int(c)}
+    rows = [{"minutes": f"{int(a)}~{int(a) + 4}", "start": int(a), "end": int(a) + 5, "count": int(c)}
             for a, c in zip(edges[:-1], counts) if c > 0 or a <= (pass_minutes or 60)]
     st = load_stations().set_index("station_id")
-    title = f"{st.loc[ids[0], 'station_name']} → {st.loc[ids[1], 'station_name']} 이동시간 분포 ({len(m)}건)"
+    title = f"{st.loc[ids[0], 'station_name']} → {st.loc[ids[1], 'station_name']} 이동시간 분포 ({scope}, {len(m)}건)"
     return {
         "chart": {"type": "bar", "title": title, "x": "start", "y": "count", "data": rows,
                   "rule_x": pass_minutes},

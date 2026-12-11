@@ -44,7 +44,7 @@ TOOLS: dict[str, dict] = {
     },
     "draw_chart": {
         "func": draw_chart, "permission": "자동",
-        "desc": "차트를 화면에 표시. kind=\"station_flow\"(station_ids, day_type) 또는 kind=\"trip_minutes\"(from_id, to_id, pass_minutes)",
+        "desc": "차트를 화면에 표시. kind=\"station_flow\"(station_ids, day_type) 또는 kind=\"trip_minutes\"(from_id, to_id, pass_minutes, trip_estimate와 같은 day_type·hour)",
         "args": '{"kind": "station_flow", "station_ids": ["1306", "1302"], "day_type": "평일"}',
     },
 }

@@ -40,7 +40,8 @@ def draw(chart: dict):
         st.altair_chart((c + zero).properties(title=chart["title"], height=320), width="stretch")
     else:
         c = alt.Chart(df).mark_bar().encode(
-            x=alt.X("start:Q", bin=False, title="이동시간(분, 5분 단위 시작값)"),
+            x=alt.X("start:Q", title="이동시간(분, 5분 구간)", scale=alt.Scale(domainMin=0)),
+            x2="end:Q",
             y=alt.Y("count:Q", title="건수"),
             tooltip=["minutes", "count"],
         )
