@@ -74,6 +74,6 @@ def test_403_is_not_retried(monkeypatch):
     script = [_err(errors.ClientError, 403, "PERMISSION_DENIED")]
     monkeypatch.setattr(genai, "Client", _fake_client(script, calls))
     llm = agent.make_gemini_llm("k", "gemini-2.5-flash", sleep=lambda s: None)
-    with pytest.raises(errors.ClientError):
+    with pytest.raises(RuntimeError, match="403"):
         llm("sys", [{"role": "user", "text": "hi"}])
     assert calls == ["gemini-2.5-flash"]

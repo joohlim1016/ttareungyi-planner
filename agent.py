@@ -293,7 +293,7 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
                     if _switch():
                         waits = list(RETRY_WAITS)
                         continue
-                raise
+                raise RuntimeError(f"{type(e).__name__} {code} (시도한 모델: {', '.join(state['tried'])}) {e}") from e
 
     llm.state = state  # 화면에 실제로 쓴 모델 이름을 보여 주기 위함
     return llm
