@@ -82,7 +82,7 @@ if st.button("에이전트 실행", type="primary"):
 
         result = run_agent(goal, llm, on_step=show)
         used_model = getattr(llm, "state", {}).get("model", "")
-        status.update(label=f"완료: {len(result.steps)}단계 사용 / 한도 {MAX_STEPS}, 차단 {result.blocked}건 · 모델 {used_model}",
+        status.update(label=f"완료: {result.turns}단계(LLM 호출) · 도구 {sum(1 for x in result.steps if x.action)}번 / 한도 {MAX_STEPS}, 차단 {result.blocked}건 · 모델 {used_model}",
                       state="complete" if not result.hit_limit else "error", expanded=False)
 
     st.subheader("답변")

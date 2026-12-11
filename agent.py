@@ -17,6 +17,7 @@ from tools.rag import search_docs
 
 MAX_STEPS = 8
 MAX_OBS_CHARS = 3500
+MAX_ACTIONS_PER_STEP = 4  # 한 단계(LLM 호출 1번)에 부를 수 있는 도구 수. 무료 등급 하루 호출 한도를 아끼기 위함
 
 # ---------------------------------------------------------------- 허용 도구(권한표)
 # 모두 읽기 전용이라 "자동 실행". 이 표에 없는 이름은 전부 "금지".
@@ -58,7 +59,9 @@ def system_prompt() -> str:
 {tool_lines}
 
 [출력 형식] 매번 JSON 하나만 출력한다. 다른 글자는 쓰지 않는다.
-- 도구 실행: {{"thought": "왜 이 도구가 필요한지 한 문장", "action": "도구 이름", "args": {{...}}}}
+- 도구 실행: {{"thought": "왜 이 도구들이 필요한지 한 문장", "actions": [{{"action": "도구 이름", "args": {{...}}}}, ...]}}
+  서로의 결과를 기다릴 필요가 없는 도구는 actions에 한꺼번에 넣는다(한 번에 최대 {MAX_ACTIONS_PER_STEP}개).
+  예: 1단계에 search_docs와 출발·도착 find_stations를 같이, 2단계에 trip_estimate·station_flow·draw_chart를 같이 부른 뒤 3단계에 최종 답.
 - 최종 답: {{"thought": "...", "final_answer": "사용자에게 줄 답(한국어, 마크다운 가능)", "sources": [{{"doc": "문서 이름", "page": 2}}]}}
 
 [규칙]
@@ -93,6 +96,7 @@ class RunResult:
     charts: list[dict]
     blocked: int
     hit_limit: bool
+    turns: int = 0  # LLM을 부른 횟수(단계 수)
 
 
 def parse_llm_json(text: str) -> dict:
@@ -138,9 +142,48 @@ def _wrap_observation(name: str, result: dict) -> str:
 
 
 # ---------------------------------------------------------------- 에이전트 반복
+def _run_tool(step: Step, name: str, args) -> dict | None:
+    """허용 도구 하나를 실행하고 step에 상태·관찰을 적는다. 차트가 있으면 돌려준다."""
+    step.action, step.args = name, args if isinstance(args, dict) else {}
+    if name not in TOOLS:
+        step.status = "blocked"
+        step.observation = (f"차단됨: '{name}'은(는) 허용되지 않은 도구입니다. "
+                            f"쓸 수 있는 도구: {', '.join(TOOLS)}")
+        return None
+    if not isinstance(args, dict):
+        step.status, step.observation = "error", "args는 JSON 객체여야 합니다."
+        return None
+    try:
+        result = TOOLS[name]["func"](**args)
+    except TypeError as e:
+        step.status, step.observation = "error", f"인자 오류: {e}. 인자 예: {TOOLS[name]['args']}"
+        return None
+    except Exception as e:  # 도구 내부 오류도 멈추지 않고 관찰로 돌려준다
+        step.status, step.observation = "error", f"도구 실행 오류: {type(e).__name__}: {e}"
+        return None
+    step.status = "error" if isinstance(result, dict) and "error" in result else "ok"
+    step.observation = _wrap_observation(name, result)
+    return result.get("chart") if isinstance(result, dict) else None
+
+
+def _requested_actions(obj: dict) -> list[tuple[str, object]]:
+    """{"actions": [...]} 또는 예전 형식 {"action": ..., "args": ...}을 (이름, 인자) 목록으로."""
+    if isinstance(obj.get("actions"), list):
+        out = []
+        for a in obj["actions"]:
+            if isinstance(a, dict):
+                out.append((str(a.get("action", "")), a.get("args", {})))
+            else:
+                out.append(("", {}))
+        return out
+    return [(str(obj.get("action", "")), obj.get("args", {}))]
+
+
 def run_agent(goal: str, llm: Callable[[str, list[dict]], str], max_steps: int = MAX_STEPS,
               on_step: Callable[[Step], None] | None = None) -> RunResult:
-    """llm(system, messages) → 텍스트. messages는 [{"role": "user"/"model", "text": ...}]."""
+    """llm(system, messages) → 텍스트. messages는 [{"role": "user"/"model", "text": ...}].
+    단계 = LLM 호출 1번. 한 단계에서 도구를 여러 개(최대 MAX_ACTIONS_PER_STEP) 부를 수 있고,
+    실행 기록에는 도구 호출마다 한 줄씩 남긴다."""
     problem = check_goal(goal)
     if problem:
         return RunResult(problem, [], [], [], 0, False)
@@ -151,71 +194,65 @@ def run_agent(goal: str, llm: Callable[[str, list[dict]], str], max_steps: int =
     charts: list[dict] = []
     blocked = 0
 
+    def record(step: Step):
+        steps.append(step)
+        if on_step:
+            on_step(step)
+
     for no in range(1, max_steps + 1):
-        step = Step(no=no)
         t0 = time.time()
         try:
             raw = llm(system, messages)
         except Exception as e:  # LLM 호출 오류(한도 초과, 네트워크 등)
-            step.status, step.observation = "error", f"LLM 호출 실패: {type(e).__name__}: {e}"
-            steps.append(step)
-            if on_step:
-                on_step(step)
-            return RunResult("LLM 호출에 실패해 답을 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요.",
-                             [], steps, charts, blocked, False)
+            record(Step(no=no, status="error", observation=f"LLM 호출 실패: {type(e).__name__}: {e}"))
+            msg = "LLM 호출에 실패해 답을 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+            if any(s.status == "ok" for s in steps):
+                msg += " 그 전까지 도구가 계산한 결과는 아래 차트와 실행 기록에서 볼 수 있습니다."
+            return RunResult(msg, [], steps, charts, blocked, False, no)
         messages.append({"role": "model", "text": raw})
 
         try:
             obj = parse_llm_json(raw)
         except (ValueError, json.JSONDecodeError) as e:
-            step.status, step.observation = "invalid", f"형식 오류: {e}. 정해진 JSON 형식 하나만 출력하세요."
+            step = Step(no=no, status="invalid", thought=f"(받은 글 앞부분) {raw[:120]!r}",
+                        observation=f"형식 오류: {e}. 정해진 JSON 형식 하나만 출력하세요.")
+            step.ms = int((time.time() - t0) * 1000)
+            record(step)
+            observations = [step.observation]
         else:
-            step.thought = str(obj.get("thought", ""))
+            thought = str(obj.get("thought", ""))
             if "final_answer" in obj:
-                step.status = "final"
-                step.ms = int((time.time() - t0) * 1000)
-                steps.append(step)
-                if on_step:
-                    on_step(step)
+                record(Step(no=no, thought=thought, status="final", ms=int((time.time() - t0) * 1000)))
                 sources = obj.get("sources") if isinstance(obj.get("sources"), list) else []
-                return RunResult(str(obj["final_answer"]), sources, steps, charts, blocked, False)
+                return RunResult(str(obj["final_answer"]), sources, steps, charts, blocked, False, no)
 
-            name = str(obj.get("action", ""))
-            args = obj.get("args", {})
-            step.action, step.args = name, args if isinstance(args, dict) else {}
-            if name not in TOOLS:
-                blocked += 1
-                step.status = "blocked"
-                step.observation = (f"차단됨: '{name}'은(는) 허용되지 않은 도구입니다. "
-                                    f"쓸 수 있는 도구: {', '.join(TOOLS)}")
-            elif not isinstance(args, dict):
-                step.status, step.observation = "error", "args는 JSON 객체여야 합니다."
-            else:
-                try:
-                    result = TOOLS[name]["func"](**args)
-                except TypeError as e:
-                    step.status, step.observation = "error", f"인자 오류: {e}. 인자 예: {TOOLS[name]['args']}"
-                except Exception as e:  # 도구 내부 오류도 멈추지 않고 관찰로 돌려준다
-                    step.status, step.observation = "error", f"도구 실행 오류: {type(e).__name__}: {e}"
-                else:
-                    if isinstance(result, dict) and result.get("chart"):
-                        charts.append(result["chart"])
-                    step.status = "error" if isinstance(result, dict) and "error" in result else "ok"
-                    step.observation = _wrap_observation(name, result)
+            actions = _requested_actions(obj)
+            observations = []
+            if len(actions) > MAX_ACTIONS_PER_STEP:
+                observations.append(f"알림: 한 단계에 도구는 {MAX_ACTIONS_PER_STEP}개까지라 "
+                                    f"앞의 {MAX_ACTIONS_PER_STEP}개만 실행했습니다.")
+                actions = actions[:MAX_ACTIONS_PER_STEP]
+            for i, (name, args) in enumerate(actions):
+                t1 = time.time()
+                step = Step(no=no, thought=thought if i == 0 else "")
+                chart = _run_tool(step, name, args)
+                if chart:
+                    charts.append(chart)
+                if step.status == "blocked":
+                    blocked += 1
+                step.ms = int((time.time() - (t0 if i == 0 else t1)) * 1000)
+                record(step)
+                observations.append(f"[{name}] {step.observation}")
 
-        step.ms = int((time.time() - t0) * 1000)
-        steps.append(step)
-        if on_step:
-            on_step(step)
         note = ""
         if no == max_steps - 1:
             note = "\n[알림] 다음이 마지막 단계입니다. 지금까지의 근거로 final_answer를 출력하세요."
-        messages.append({"role": "user", "text": f"관찰 (단계 {no}):\n{step.observation}{note}"})
+        messages.append({"role": "user", "text": f"관찰 (단계 {no}):\n" + "\n".join(observations) + note})
 
     last_obs = [s for s in steps if s.status == "ok"]
     answer = ("단계 한도에 도달해 최종 답을 정리하지 못했습니다. 아래 실행 기록의 관찰 결과를 참고해 주세요."
               if last_obs else "단계 한도에 도달했고, 쓸 만한 결과를 얻지 못했습니다.")
-    return RunResult(answer, [], steps, charts, blocked, True)
+    return RunResult(answer, [], steps, charts, blocked, True, max_steps)
 
 
 # ---------------------------------------------------------------- Gemini 연결
@@ -227,7 +264,7 @@ def _flash_models(client) -> list[str]:
         actions = getattr(m, "supported_actions", None) or []
         if "flash" not in name or (actions and "generateContent" not in actions):
             continue
-        if any(bad in name for bad in ("image", "tts", "live", "audio", "exp", "preview", "thinking")):
+        if any(bad in name for bad in ("image", "tts", "live", "audio", "exp", "preview", "thinking", "8b")):
             continue
         names.append(name)
     # lite가 아닌 모델을 먼저, 그 안에서는 이름 역순(대체로 최신 버전이 앞)
@@ -270,7 +307,7 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
             other = _pick_flash_model(client, exclude=tuple(state["tried"]))
         except Exception:
             return False
-        if not other or len(state["tried"]) >= 3:
+        if not other or len(state["tried"]) >= 6:
             return False
         state["model"] = other
         state["tried"].append(other)
@@ -286,7 +323,10 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
                 code = getattr(e, "code", None)
                 if code == 404 and _switch():
                     continue
-                if code in (429, 500, 503):
+                daily = code == 429 and "PerDay" in str(e)
+                if daily and _switch():  # 하루 한도는 기다려도 안 풀리니 바로 다른 모델로
+                    continue
+                if code in (429, 500, 503) and not daily:
                     if waits:
                         sleep(waits.pop(0))
                         continue

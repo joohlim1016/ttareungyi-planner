@@ -77,3 +77,14 @@ def test_403_is_not_retried(monkeypatch):
     with pytest.raises(RuntimeError, match="403"):
         llm("sys", [{"role": "user", "text": "hi"}])
     assert calls == ["gemini-2.5-flash"]
+
+
+def test_daily_quota_switches_without_waiting(monkeypatch):
+    calls, waits = [], []
+    quota = errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                               "message": "quotaId GenerateRequestsPerDayPerProjectPerModel-FreeTier"}})
+    script = [quota, "ok"]
+    monkeypatch.setattr(genai, "Client", _fake_client(script, calls))
+    llm = agent.make_gemini_llm("k", "gemini-2.5-flash", sleep=waits.append)
+    llm("sys", [{"role": "user", "text": "hi"}])
+    assert waits == [] and calls == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]

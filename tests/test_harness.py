@@ -85,3 +85,28 @@ def test_goal_input_check():
 
 def test_parse_llm_json_strips_code_fence():
     assert parse_llm_json('```json\n{"final_answer": "x"}\n```') == {"final_answer": "x"}
+
+
+def test_several_tools_in_one_step_save_llm_calls():
+    llm = fake_llm([
+        J(thought="규정과 대여소를 한꺼번에", actions=[
+            {"action": "search_docs", "args": {"query": "1시간권 초과 요금"}},
+            {"action": "find_stations", "args": {"query": "한성대입구"}},
+            {"action": "delete_data", "args": {}},
+        ]),
+        J(thought="끝", final_answer="정리했습니다.", sources=[]),
+    ])
+    r = run_agent("한성대입구역에서 1시간권 괜찮아?", llm)
+    assert r.turns == 2  # LLM은 두 번만 불렸다
+    assert [(s.no, s.status) for s in r.steps] == [(1, "ok"), (1, "ok"), (1, "blocked"), (2, "final")]
+    assert r.blocked == 1
+    # 세 도구의 관찰이 한 메시지로 함께 돌아간다
+    assert "[search_docs]" in llm.seen[1] and "[find_stations]" in llm.seen[1] and "차단됨" in llm.seen[1]
+
+
+def test_too_many_actions_are_cut():
+    many = [{"action": "find_stations", "args": {"query": "혜화"}}] * 6
+    llm = fake_llm([J(thought="많이", actions=many), J(thought="끝", final_answer="끝", sources=[])])
+    r = run_agent("혜화 대여소", llm)
+    assert sum(1 for s in r.steps if s.no == 1) == 4
+    assert "4개까지" in llm.seen[1]
