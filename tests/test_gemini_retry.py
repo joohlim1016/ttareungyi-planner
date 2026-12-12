@@ -30,7 +30,7 @@ def _fake_client(script, calls):
             return [_Model("gemini-2.5-flash"), _Model("gemini-2.5-flash-lite"), _Model("gemini-2.5-flash-preview-tts")]
 
     class Client:
-        def __init__(self, api_key):
+        def __init__(self, api_key, http_options=None):
             self.models = Models()
 
     return Client
@@ -97,3 +97,16 @@ def test_thinking_config_falls_back_when_rejected(monkeypatch):
     llm = agent.make_gemini_llm("k", "gemini-3.8-flash", sleep=lambda s: None)
     llm("sys", [{"role": "user", "text": "hi"}])
     assert llm.state["plain"] is True and calls == ["gemini-3.8-flash", "gemini-3.8-flash"]
+
+
+def test_timeout_is_retried_like_503(monkeypatch):
+    class ReadTimeout(Exception):
+        pass
+
+    calls, waits = [], []
+    script = [ReadTimeout("slow"), "ok"]
+    monkeypatch.setattr(genai, "Client", _fake_client(script, calls))
+    llm = agent.make_gemini_llm("k", "gemini-2.5-flash", sleep=waits.append)
+    llm("sys", [{"role": "user", "text": "hi"}])
+    assert waits == [2] and len(calls) == 2
+    assert any("응답 없음" in e for e in llm.state["events"])

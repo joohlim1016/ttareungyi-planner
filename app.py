@@ -103,6 +103,10 @@ if st.button("에이전트 실행", type="primary"):
     rows = [{"단계": s.no, "상태": f"{STATUS_ICON.get(s.status, '')} {s.status}", "도구": s.action,
              "입력": str(s.args) if s.args else "", "생각": s.thought, "소요(ms)": s.ms} for s in result.steps]
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    events = getattr(llm, "state", {}).get("events", [])
+    if events:
+        with st.expander(f"LLM 재시도·모델 전환 기록 ({len(events)}건)"):
+            st.code("\n".join(events), language=None)
     for s in result.steps:
         if s.observation:
             with st.expander(f"{s.no}단계 관찰 결과 ({s.action or s.status})"):

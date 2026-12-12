@@ -281,6 +281,8 @@ def _pick_flash_model(client, exclude: tuple = ()) -> str | None:
 
 
 RETRY_WAITS = (2, 5)  # 서버 혼잡(503)·한도(429) 때 다시 시도하기 전 기다리는 초
+CALL_TIMEOUT_S = 40   # LLM 호출 1번의 시간 제한. 넘으면 끊고 재시도·모델 전환
+CALL_BUDGET_S = 90    # LLM 호출 1번에 재시도까지 합쳐 쓸 수 있는 최대 시간
 
 
 def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
@@ -290,8 +292,8 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
     from google import genai
     from google.genai import errors, types
 
-    client = genai.Client(api_key=api_key)
-    state = {"model": model, "tried": [model], "plain": False}
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=CALL_TIMEOUT_S * 1000))
+    state = {"model": model, "tried": [model], "plain": False, "events": []}
 
     def _thinking(name: str):
         """생각(thinking) 시간을 줄여 응답을 빠르게 한다. 도구 고르기는 깊은 추론이 필요 없다."""
@@ -326,30 +328,48 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
         state["tried"].append(other)
         return True
 
+    def log(msg: str):
+        state["events"].append(f"{time.strftime('%H:%M:%S')} {msg}")
+
     def llm(system: str, messages: list[dict]) -> str:
         contents = [types.Content(role=m["role"], parts=[types.Part(text=m["text"])]) for m in messages]
         waits = list(RETRY_WAITS)
+        t_start = time.time()
         while True:
             try:
                 return _call(contents, system).text or ""
             except errors.APIError as e:
                 code = getattr(e, "code", None)
-                if code == 400 and not state.get("plain") and "think" in str(e).lower():
-                    state["plain"] = True  # 이 모델이 생각 설정을 받지 않으면 설정 없이 다시
+                err = e
+            except Exception as e:  # 시간 초과·연결 끊김은 서버 혼잡(503)처럼 다룬다
+                if "timeout" not in type(e).__name__.lower() and "connect" not in type(e).__name__.lower():
+                    raise
+                code, err = 503, e
+                log(f"{state['model']} {CALL_TIMEOUT_S}초 안에 응답 없음")
+            over_budget = time.time() - t_start > CALL_BUDGET_S
+            if code == 400 and not state.get("plain") and "think" in str(err).lower():
+                state["plain"] = True  # 이 모델이 생각 설정을 받지 않으면 설정 없이 다시
+                log(f"{state['model']} 생각 설정 거부 → 설정 없이 재시도")
+                continue
+            if code == 404 and _switch():
+                log(f"모델 이름 없음(404) → {state['model']}로 전환")
+                continue
+            daily = code == 429 and "PerDay" in str(err)
+            if daily and not over_budget and _switch():  # 하루 한도는 기다려도 안 풀리니 바로 다른 모델로
+                log(f"하루 한도 초과(429) → {state['model']}로 전환")
+                continue
+            if code in (429, 500, 503) and not daily and not over_budget:
+                if waits:
+                    w = waits.pop(0)
+                    log(f"{state['model']} 혼잡({code}) → {w}초 뒤 재시도")
+                    sleep(w)
                     continue
-                if code == 404 and _switch():
+                if _switch():
+                    log(f"재시도 실패 → {state['model']}로 전환")
+                    waits = list(RETRY_WAITS)
                     continue
-                daily = code == 429 and "PerDay" in str(e)
-                if daily and _switch():  # 하루 한도는 기다려도 안 풀리니 바로 다른 모델로
-                    continue
-                if code in (429, 500, 503) and not daily:
-                    if waits:
-                        sleep(waits.pop(0))
-                        continue
-                    if _switch():
-                        waits = list(RETRY_WAITS)
-                        continue
-                raise RuntimeError(f"{type(e).__name__} {code} (시도한 모델: {', '.join(state['tried'])}) {e}") from e
+            log(f"포기: {type(err).__name__} {code}")
+            raise RuntimeError(f"{type(err).__name__} {code} (시도한 모델: {', '.join(state['tried'])}) {err}") from err
 
     llm.state = state  # 화면에 실제로 쓴 모델 이름을 보여 주기 위함
     return llm
