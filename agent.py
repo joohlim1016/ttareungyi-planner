@@ -290,7 +290,17 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
     from google.genai import errors, types
 
     client = genai.Client(api_key=api_key)
-    state = {"model": model, "tried": [model]}
+    state = {"model": model, "tried": [model], "plain": False}
+
+    def _thinking(name: str):
+        """생각(thinking) 시간을 줄여 응답을 빠르게 한다. 도구 고르기는 깊은 추론이 필요 없다."""
+        if state.get("plain"):
+            return None
+        if "2.5" in name:
+            return types.ThinkingConfig(thinking_budget=0)
+        if re.search(r"gemini-([3-9]|\d\d)", name):
+            return types.ThinkingConfig(thinking_level="low")
+        return None
 
     def _call(contents, system):
         return client.models.generate_content(
@@ -300,6 +310,7 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
                 system_instruction=system,
                 temperature=0.2,
                 response_mime_type="application/json",
+                thinking_config=_thinking(state["model"]),
             ),
         )
 
@@ -322,6 +333,9 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
                 return _call(contents, system).text or ""
             except errors.APIError as e:
                 code = getattr(e, "code", None)
+                if code == 400 and not state.get("plain") and "think" in str(e).lower():
+                    state["plain"] = True  # 이 모델이 생각 설정을 받지 않으면 설정 없이 다시
+                    continue
                 if code == 404 and _switch():
                     continue
                 daily = code == 429 and "PerDay" in str(e)

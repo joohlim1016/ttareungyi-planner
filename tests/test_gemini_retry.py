@@ -88,3 +88,12 @@ def test_daily_quota_switches_without_waiting(monkeypatch):
     llm = agent.make_gemini_llm("k", "gemini-2.5-flash", sleep=waits.append)
     llm("sys", [{"role": "user", "text": "hi"}])
     assert waits == [] and calls == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+
+def test_thinking_config_falls_back_when_rejected(monkeypatch):
+    calls = []
+    script = [_err(errors.ClientError, 400, "INVALID_ARGUMENT thinking_level is not supported"), "ok"]
+    monkeypatch.setattr(genai, "Client", _fake_client(script, calls))
+    llm = agent.make_gemini_llm("k", "gemini-3.8-flash", sleep=lambda s: None)
+    llm("sys", [{"role": "user", "text": "hi"}])
+    assert llm.state["plain"] is True and calls == ["gemini-3.8-flash", "gemini-3.8-flash"]
