@@ -18,7 +18,7 @@ EXAMPLES = [  # tests/scenarios.md 시나리오 1~5와 같은 문장
 STATUS_ICON = {"ok": "✅", "error": "⚠️", "blocked": "⛔", "invalid": "❓", "final": "🏁"}
 
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"  # 12/13 측정: 시나리오 1 전체 약 9초(3.8-flash는 40초 넘게 걸리기도 함)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -52,6 +52,7 @@ def draw(chart: dict):
         c = alt.Chart(df).mark_bar().encode(
             x=alt.X("start:Q", title="이동시간(분, 5분 구간)", scale=alt.Scale(domainMin=0)),
             x2="end:Q",
+            y2=alt.datum(0),
             y=alt.Y("count:Q", title="건수"),
             tooltip=["minutes", "count"],
         )
