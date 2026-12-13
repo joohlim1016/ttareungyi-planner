@@ -107,6 +107,8 @@ if st.button("에이전트 실행", type="primary"):
 
     st.subheader("답변")
     st.markdown(result.answer)
+    st.caption("⚠️ AI가 생성한 답이며 틀릴 수 있습니다. 수치는 2026년 5~6월 기록으로 계산한 평균이라 "
+               "지금 대여소 상황과 다를 수 있으니, 실제 이용 전 따릉이 앱에서 확인해 주세요.")
     if result.sources:
         st.markdown("**근거 문서**")
         for s in result.sources:
