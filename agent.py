@@ -273,11 +273,20 @@ def _flash_models(client) -> list[str]:
     return sorted(names, key=lambda n: ("lite" in n, [-ord(c) for c in n]))
 
 
-def _pick_flash_model(client, exclude: tuple = ()) -> str | None:
-    for name in _flash_models(client):
+def _pick_flash_model(client, exclude: tuple = (), prefer_lite: bool = False) -> str | None:
+    names = _flash_models(client)
+    if prefer_lite:  # 응답이 너무 느릴 때는 가벼운(lite) 모델을 먼저
+        names = sorted(names, key=lambda n: "lite" not in n)
+    for name in names:
         if name not in exclude:
             return name
     return None
+
+
+def list_flash_models(api_key: str) -> list[str]:
+    """화면의 모델 선택 상자용: 이 키로 쓸 수 있는 flash 모델 이름 목록."""
+    from google import genai
+    return _flash_models(genai.Client(api_key=api_key))
 
 
 RETRY_WAITS = (2, 5)  # 서버 혼잡(503)·한도(429) 때 다시 시도하기 전 기다리는 초
@@ -317,9 +326,9 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
             ),
         )
 
-    def _switch() -> bool:
+    def _switch(prefer_lite: bool = False) -> bool:
         try:
-            other = _pick_flash_model(client, exclude=tuple(state["tried"]))
+            other = _pick_flash_model(client, exclude=tuple(state["tried"]), prefer_lite=prefer_lite)
         except Exception:
             return False
         if not other or len(state["tried"]) >= 6:
@@ -344,7 +353,7 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
             except Exception as e:  # 시간 초과·연결 끊김은 서버 혼잡(503)처럼 다룬다
                 if "timeout" not in type(e).__name__.lower() and "connect" not in type(e).__name__.lower():
                     raise
-                code, err = 503, e
+                code, err = 504, e
                 log(f"{state['model']} {CALL_TIMEOUT_S}초 안에 응답 없음")
             over_budget = time.time() - t_start > CALL_BUDGET_S
             if code == 400 and not state.get("plain") and "think" in str(err).lower():
@@ -354,11 +363,14 @@ def make_gemini_llm(api_key: str, model: str, sleep=time.sleep):
             if code == 404 and _switch():
                 log(f"모델 이름 없음(404) → {state['model']}로 전환")
                 continue
+            if code == 504 and not over_budget and _switch(prefer_lite=True):  # 너무 느림 → 가벼운 모델로
+                log(f"응답 지연(504) → {state['model']}로 전환")
+                continue
             daily = code == 429 and "PerDay" in str(err)
             if daily and not over_budget and _switch():  # 하루 한도는 기다려도 안 풀리니 바로 다른 모델로
                 log(f"하루 한도 초과(429) → {state['model']}로 전환")
                 continue
-            if code in (429, 500, 503) and not daily and not over_budget:
+            if code in (429, 500, 503, 504) and not daily and not over_budget:
                 if waits:
                     w = waits.pop(0)
                     log(f"{state['model']} 혼잡({code}) → {w}초 뒤 재시도")

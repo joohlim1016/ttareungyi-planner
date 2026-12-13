@@ -3,7 +3,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agent import MAX_STEPS, TOOLS, make_gemini_llm, run_agent
+from agent import MAX_STEPS, TOOLS, list_flash_models, make_gemini_llm, run_agent
 
 st.set_page_config(page_title="따릉이 대여·반납 플래너", page_icon="🚲", layout="wide")
 
@@ -18,9 +18,19 @@ EXAMPLES = [  # tests/scenarios.md 시나리오 1~5와 같은 문장
 STATUS_ICON = {"ok": "✅", "error": "⚠️", "blocked": "⛔", "invalid": "❓", "final": "🏁"}
 
 
-def get_llm():
+DEFAULT_MODEL = "gemini-3.8-flash"
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def available_models(key: str) -> list[str]:
+    try:
+        return list_flash_models(key)
+    except Exception:
+        return []
+
+
+def get_llm(model: str):
     key = st.secrets.get("GEMINI_API_KEY", "")
-    model = st.secrets.get("GEMINI_MODEL", "gemini-2.5-flash")
     if not key:
         st.error("GEMINI_API_KEY가 설정되지 않았습니다. Streamlit의 Secrets에 키를 넣어 주세요.")
         st.stop()
@@ -63,6 +73,14 @@ with st.sidebar:
     st.write("허용 도구 (그 밖은 차단):")
     st.table(pd.DataFrame([{"도구": n, "권한": t["permission"]} for n, t in TOOLS.items()]))
     st.caption("읽기 전용 앱이라 저장·삭제·발송 도구는 없습니다.")
+    st.subheader("LLM 모델")
+    preferred = st.secrets.get("GEMINI_MODEL", DEFAULT_MODEL)
+    models = available_models(st.secrets.get("GEMINI_API_KEY", ""))
+    if preferred not in models:
+        models = [preferred] + models
+    model_choice = st.selectbox("사용할 Gemini 모델", models, index=0,
+                                help="느리거나 하루 한도에 걸리면 다른 모델(예: lite)을 골라 보세요. "
+                                     "실패하면 앱이 자동으로 다른 flash 모델로 바꿔 다시 시도합니다.")
 
 cols = st.columns(len(EXAMPLES))
 for i, (col, ex) in enumerate(zip(cols, EXAMPLES)):
@@ -73,7 +91,7 @@ goal = st.text_area("무엇을 도와드릴까요?", key="goal", height=90,
                     placeholder="예: 평일 8시 반 한성대입구역에서 빌려 혜화역까지, 1시간권 괜찮을까요?")
 
 if st.button("에이전트 실행", type="primary"):
-    llm = get_llm()
+    llm = get_llm(model_choice)
     log_box = st.container()
     with st.status("에이전트가 생각하는 중…", expanded=True) as status:
         def show(step):

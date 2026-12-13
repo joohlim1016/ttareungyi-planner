@@ -99,7 +99,7 @@ def test_thinking_config_falls_back_when_rejected(monkeypatch):
     assert llm.state["plain"] is True and calls == ["gemini-3.8-flash", "gemini-3.8-flash"]
 
 
-def test_timeout_is_retried_like_503(monkeypatch):
+def test_timeout_switches_to_lite_like_504(monkeypatch):
     class ReadTimeout(Exception):
         pass
 
@@ -108,5 +108,14 @@ def test_timeout_is_retried_like_503(monkeypatch):
     monkeypatch.setattr(genai, "Client", _fake_client(script, calls))
     llm = agent.make_gemini_llm("k", "gemini-2.5-flash", sleep=waits.append)
     llm("sys", [{"role": "user", "text": "hi"}])
-    assert waits == [2] and len(calls) == 2
+    assert waits == [] and calls == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
     assert any("응답 없음" in e for e in llm.state["events"])
+
+
+def test_504_switches_to_lite_model(monkeypatch):
+    calls = []
+    script = [_err(errors.ServerError, 504, "DEADLINE_EXCEEDED"), "ok"]
+    monkeypatch.setattr(genai, "Client", _fake_client(script, calls))
+    llm = agent.make_gemini_llm("k", "gemini-2.5-flash", sleep=lambda s: None)
+    llm("sys", [{"role": "user", "text": "hi"}])
+    assert calls == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
